@@ -12,6 +12,9 @@ WORKDIR /src
 RUN git init && git remote add origin https://github.com/snort3/libdaq.git \
     && git fetch --depth=1 origin "$DAQ_REF" && git checkout --detach FETCH_HEAD \
     && git rev-parse HEAD > /tmp/libdaq-revision
+# Modern glibc exports stat directly even when __USE_EXTERN_INLINES is defined.
+# Restrict the compatibility adjustment to upstream test mocks.
+RUN sed -i 's/^#ifdef __USE_EXTERN_INLINES$/#if defined(__USE_EXTERN_INLINES) \&\& !__GLIBC_PREREQ(2, 33)/' test/api_base_test.c
 RUN ./bootstrap && ./configure --prefix=/usr/local --disable-netmap-module --disable-divert-module \
     && make -j"${BUILD_JOBS:-$(nproc)}" \
     && make -j"${BUILD_JOBS:-$(nproc)}" check \
