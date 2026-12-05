@@ -1,6 +1,6 @@
 # LibDAQ builder
 
-Build upstream [Snort3 LibDAQ](https://github.com/snort3/libdaq) for Linux AMD64 and ARM64 using Docker Buildx. Ubuntu 24.04 provides the compiler, autotools, libpcap, libmnl, Linux headers and cmocka. Netmap and BSD divert are intentionally excluded.
+Build upstream [Snort3 LibDAQ](https://github.com/snort3/libdaq) for Linux AMD64 and ARM64 using Docker Buildx. Ubuntu 26.04 provides the compiler, autotools, libpcap, libmnl, Linux headers and cmocka. Netmap and BSD divert are intentionally excluded.
 
 ## Build and export
 
