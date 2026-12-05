@@ -1,0 +1,5 @@
+usr/include/*
+usr/lib/*/libdaq.so
+usr/lib/*/*.a
+usr/lib/*/daq/*.a
+usr/lib/*/pkgconfig/*.pc

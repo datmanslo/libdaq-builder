@@ -1,0 +1,4 @@
+Upstream-Name: libdaq
+Source: https://github.com/snort3/libdaq
+
+See the upstream COPYING file installed with the package for license terms.

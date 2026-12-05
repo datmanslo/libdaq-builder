@@ -3,12 +3,36 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: Upstream branch, tag or SHA
+        default: master
+        type: string
+      publish:
+        description: Publish validated packages as a prerelease
+        type: boolean
+        default: false
   schedule:
     - cron: '17 5 * * 1'
 permissions:
   contents: read
 jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.upstream.outputs.sha }}
+    steps:
+      - name: Resolve upstream revision
+        id: upstream
+        env:
+          UPSTREAM_REF: ${{ inputs.upstream_ref || 'master' }}
+        run: |
+          set -eu
+          git init upstream
+          git -C upstream fetch --depth=1 https://github.com/snort3/libdaq.git "$UPSTREAM_REF"
+          echo "sha=$(git -C upstream rev-parse FETCH_HEAD)" >> "$GITHUB_OUTPUT"
   build:
+    needs: resolve
     strategy:
       fail-fast: false
       matrix:
@@ -21,19 +45,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
-      - name: Resolve upstream revision
-        id: upstream
-        run: |
-          set -eu
-          sha=$(git ls-remote https://github.com/snort3/libdaq.git refs/heads/master | cut -f1)
-          test -n "$sha"
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/${{ matrix.arch }}
           target: artifacts
-          build-args: DAQ_REF=${{ steps.upstream.outputs.sha }}
+          build-args: DAQ_REF=${{ needs.resolve.outputs.sha }}
           outputs: type=local,dest=out
           cache-from: type=gha,scope=libdaq-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=libdaq-${{ matrix.arch }}
@@ -42,3 +59,47 @@ jobs:
           name: libdaq-linux-${{ matrix.arch }}
           path: out/
           if-no-files-found: error
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          target: packages
+          build-args: DAQ_REF=${{ needs.resolve.outputs.sha }}
+          outputs: type=local,dest=packages
+          cache-from: type=gha,scope=libdaq-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=libdaq-${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb-linux-${{ matrix.arch }}
+          path: packages/
+          if-no-files-found: error
+  release:
+    needs: [resolve, build]
+    if: github.ref == 'refs/heads/master' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: deb-linux-*
+          path: release
+      - name: Publish validated packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          UPSTREAM_SHA: ${{ needs.resolve.outputs.sha }}
+          BUILDER_SHA: ${{ github.sha }}
+        run: |
+          set -eu
+          mkdir assets
+          for arch in amd64 arm64; do
+            test "$(cat release/deb-linux-$arch/upstream-revision.txt)" = "$UPSTREAM_SHA"
+            test "$(find release/deb-linux-$arch -name '*.deb' | wc -l)" -eq 3
+            cp release/deb-linux-$arch/*.deb assets/
+          done
+          printf 'upstream=%s\nbuilder=%s\ndistro=ubuntu-26.04\n' "$UPSTREAM_SHA" "$BUILDER_SHA" > assets/build-info.txt
+          (cd assets && sha256sum *.deb build-info.txt > SHA256SUMS)
+          tag="daq-${UPSTREAM_SHA:0:12}-${BUILDER_SHA:0:12}"
+          if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
+          gh release create "$tag" assets/* --target "$BUILDER_SHA" --prerelease --title "LibDAQ Ubuntu 26.04 $tag" --notes "Native AMD64 and ARM64 packages; compilation, unit tests and installation validated. Upstream: $UPSTREAM_SHA"

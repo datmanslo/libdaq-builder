@@ -27,6 +27,35 @@ RUN ./bootstrap && ./configure --prefix=/usr/local --disable-netmap-module --dis
 FROM scratch AS artifacts
 COPY --from=build /out/ /
 
+FROM build AS package
+RUN apt-get update && apt-get install -y --no-install-recommends debhelper dpkg-dev fakeroot \
+    && rm -rf /var/lib/apt/lists/*
+COPY debian/ /src/debian/
+RUN make distclean && \
+    version=$(sed -n 's/^m4_define(\[daq_\(major\|minor\|patch\|sublevel\)_version\], \[\([0-9]*\)\])$/\2/p' configure.ac | paste -sd.) && \
+    test -n "$version" && \
+    revision=$(git rev-parse --short=12 HEAD) && \
+    date=$(git show -s --format=%cd --date=format:%Y%m%d HEAD) && \
+    printf 'libdaq3 (%s+git%s.%s-1) unstable; urgency=medium\n\n  * Automated upstream build.\n\n -- LibDAQ Builder <builder@example.invalid>  %s\n' "$version" "$date" "$revision" "$(git show -s --format=%cD HEAD)" > debian/changelog && \
+    dpkg-buildpackage -us -uc -b -jauto && \
+    mkdir /packages && cp /*.deb /packages/ && \
+    cp /tmp/libdaq-revision /packages/upstream-revision.txt
+
+FROM ubuntu:26.04 AS package-test
+COPY --from=package /packages/ /packages/
+RUN apt-get update && apt-get install -y --no-install-recommends /packages/*.deb pkg-config gcc libc6-dev \
+    && pkg-config --modversion libdaq \
+    && printf '#include <daq.h>\nint main(void) { return daq_version_number() == 0; }\n' > /tmp/smoke.c \
+    && gcc /tmp/smoke.c $(pkg-config --cflags --libs libdaq) -o /tmp/smoke \
+    && /tmp/smoke \
+    && for module in afpacket bpf dump fst nfq pcap savefile trace gwlb; do \
+         file="/usr/lib/$(gcc -print-multiarch)/daq/daq_$module.so"; \
+         test -f "$file" && ldd "$file" > /tmp/ldd && ! grep -q 'not found' /tmp/ldd || exit 1; \
+       done
+
+FROM scratch AS packages
+COPY --from=package-test /packages/ /
+
 FROM dependencies AS builder
 COPY --from=build /out/ /
 RUN ldconfig && pkg-config --modversion libdaq

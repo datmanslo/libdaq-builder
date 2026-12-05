@@ -1,0 +1,26 @@
+Source: libdaq3
+Section: libs
+Priority: optional
+Maintainer: LibDAQ Builder <builder@example.invalid>
+Build-Depends: debhelper-compat (= 13), build-essential, autoconf, automake, libtool, pkg-config, autoconf-archive, libpcap-dev, libmnl-dev, linux-libc-dev, libcmocka-dev
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+
+Package: libdaq3
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: Snort data acquisition runtime library
+ Shared library for packet acquisition.
+
+Package: libdaq3-modules
+Architecture: any
+Depends: libdaq3 (= ${binary:Version}), ${shlibs:Depends}, ${misc:Depends}
+Description: Snort data acquisition modules
+ Dynamically loaded packet acquisition modules.
+
+Package: libdaq3-dev
+Section: libdevel
+Architecture: any
+Depends: libdaq3 (= ${binary:Version}), libdaq3-modules (= ${binary:Version}), ${misc:Depends}, libpcap-dev, libmnl-dev
+Description: Snort data acquisition development files
+ Headers, static libraries and pkg-config metadata.
