@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM ubuntu:24.04 AS dependencies
+FROM ubuntu:26.04 AS dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential autoconf automake libtool pkg-config autoconf-archive \
     git ca-certificates libpcap-dev libmnl-dev linux-libc-dev libcmocka-dev \
