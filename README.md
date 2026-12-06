@@ -19,3 +19,7 @@ For best performance use a Buildx builder with native AMD64 and ARM64 nodes. Oth
 The artifacts target exports the installed headers, libraries, modules and source revision, not a runnable image. The default builder target includes development dependencies and installed LibDAQ. Consumers of exported libraries need compatible runtime libraries (libpcap, libmnl and the C++ runtime).
 
 GitHub Actions builds and tests both architectures on native runners, caches layers separately, and uploads per-architecture artifacts. No registry credentials are required.
+
+## Debian releases
+
+Successful master pushes and scheduled builds publish regular builder releases; manual runs can opt in. These are builds of the selected upstream revision, not a claim of official upstream stable status. Both native architectures must pass tests and clean installation before publication. Releases use v<upstream-version>-<workflow-run-number> and conventional Debian filenames. The Debian package version includes epoch 1 (omitted from filenames) to ensure upgrades from the earlier +git snapshot packages. Workflow run numbers provide increasing packaging revisions; local package builds may set PACKAGE_REVISION explicitly. Full source and builder hashes are in build-info.txt. Download all three packages for your architecture and SHA256SUMS, verify the relevant checksums, then install with apt install ./libdaq3*.deb in a directory containing only that architecture's packages. Releases are assembled as drafts and downloaded for checksum verification before publication.

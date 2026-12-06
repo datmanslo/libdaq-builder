@@ -28,15 +28,15 @@ FROM scratch AS artifacts
 COPY --from=build /out/ /
 
 FROM build AS package
+ARG PACKAGE_REVISION=1
 RUN apt-get update && apt-get install -y --no-install-recommends debhelper dpkg-dev fakeroot \
     && rm -rf /var/lib/apt/lists/*
 COPY debian/ /src/debian/
 RUN make distclean && \
     version=$(sed -n 's/^m4_define(\[daq_\(major\|minor\|patch\|sublevel\)_version\], \[\([0-9]*\)\])$/\2/p' configure.ac | paste -sd.) && \
     test -n "$version" && \
-    revision=$(git rev-parse --short=12 HEAD) && \
-    date=$(git show -s --format=%cd --date=format:%Y%m%d HEAD) && \
-    printf 'libdaq3 (%s+git%s.%s-1) unstable; urgency=medium\n\n  * Automated upstream build.\n\n -- LibDAQ Builder <builder@example.invalid>  %s\n' "$version" "$date" "$revision" "$(git show -s --format=%cD HEAD)" > debian/changelog && \
+    case "$PACKAGE_REVISION" in ''|*[!0-9]*) exit 1;; esac && \
+    printf 'libdaq3 (1:%s-%s) unstable; urgency=medium\n\n  * Automated upstream build.\n\n -- LibDAQ Builder <builder@example.invalid>  %s\n' "$version" "$PACKAGE_REVISION" "$(git show -s --format=%cD HEAD)" > debian/changelog && \
     dpkg-buildpackage -us -uc -b -jauto && \
     mkdir /packages && cp /*.deb /packages/ && \
     cp /tmp/libdaq-revision /packages/upstream-revision.txt

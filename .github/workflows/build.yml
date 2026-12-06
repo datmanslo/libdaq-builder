@@ -9,13 +9,16 @@ on:
         default: master
         type: string
       publish:
-        description: Publish validated packages as a prerelease
+        description: Publish validated packages as a regular release
         type: boolean
         default: false
   schedule:
     - cron: '17 5 * * 1'
 permissions:
   contents: read
+concurrency:
+  group: libdaq-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   resolve:
     runs-on: ubuntu-24.04
@@ -64,7 +67,9 @@ jobs:
           context: .
           platforms: linux/${{ matrix.arch }}
           target: packages
-          build-args: DAQ_REF=${{ needs.resolve.outputs.sha }}
+          build-args: |
+            DAQ_REF=${{ needs.resolve.outputs.sha }}
+            PACKAGE_REVISION=${{ github.run_number }}
           outputs: type=local,dest=packages
           cache-from: type=gha,scope=libdaq-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=libdaq-${{ matrix.arch }}
@@ -91,15 +96,39 @@ jobs:
           UPSTREAM_SHA: ${{ needs.resolve.outputs.sha }}
           BUILDER_SHA: ${{ github.sha }}
         run: |
-          set -eu
+          set -euo pipefail
           mkdir assets
+          version=''
           for arch in amd64 arm64; do
             test "$(cat release/deb-linux-$arch/upstream-revision.txt)" = "$UPSTREAM_SHA"
             test "$(find release/deb-linux-$arch -name '*.deb' | wc -l)" -eq 3
-            cp release/deb-linux-$arch/*.deb assets/
+            for package in libdaq3 libdaq3-modules libdaq3-dev; do
+              file=$(find "release/deb-linux-$arch" -name "${package}_*.deb")
+              test -f "$file"
+              test "$(dpkg-deb -f "$file" Package)" = "$package"
+              test "$(dpkg-deb -f "$file" Architecture)" = "$arch"
+              actual=$(dpkg-deb -f "$file" Version)
+              if [ -z "$version" ]; then version="$actual"; fi
+              test "$actual" = "$version"
+              test "$(basename "$file")" = "${package}_${version#*:}_${arch}.deb"
+              cp "$file" assets/
+            done
           done
-          printf 'upstream=%s\nbuilder=%s\ndistro=ubuntu-26.04\n' "$UPSTREAM_SHA" "$BUILDER_SHA" > assets/build-info.txt
-          (cd assets && sha256sum *.deb build-info.txt > SHA256SUMS)
-          tag="daq-${UPSTREAM_SHA:0:12}-${BUILDER_SHA:0:12}"
-          if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
-          gh release create "$tag" assets/* --target "$BUILDER_SHA" --prerelease --title "LibDAQ Ubuntu 26.04 $tag" --notes "Native AMD64 and ARM64 packages; compilation, unit tests and installation validated. Upstream: $UPSTREAM_SHA"
+          printf 'upstream=%s\nbuilder=%s\ndistro=ubuntu-26.04\nversion=%s\nrun=%s\n' "$UPSTREAM_SHA" "$BUILDER_SHA" "$version" "$GITHUB_RUN_ID" > assets/build-info.txt
+          (cd assets && sha256sum *.deb build-info.txt > SHA256SUMS && sha256sum -c SHA256SUMS)
+          tag="v${version#*:}"
+          if gh release view "$tag" --json isDraft --jq '.isDraft' > /tmp/release-state 2>/dev/null; then
+            if [ "$(cat /tmp/release-state)" = false ]; then
+              gh release download "$tag" --pattern build-info.txt --dir /tmp
+              cmp assets/build-info.txt /tmp/build-info.txt
+              exit 0
+            fi
+            gh release upload "$tag" assets/* --clobber
+          else
+            gh release create "$tag" assets/* --target "$BUILDER_SHA" --draft --title "LibDAQ Ubuntu 26.04 $tag" --notes "Native AMD64 and ARM64 packages; compilation, unit tests and installation validated. Upstream: $UPSTREAM_SHA"
+          fi
+          mkdir downloaded
+          gh release download "$tag" --dir downloaded
+          (cd downloaded && sha256sum -c SHA256SUMS)
+          cmp assets/SHA256SUMS downloaded/SHA256SUMS
+          gh release edit "$tag" --draft=false --prerelease=false --latest
