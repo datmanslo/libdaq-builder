@@ -45,6 +45,8 @@ FROM ubuntu:26.04 AS package-test
 COPY --from=package /packages/ /packages/
 RUN apt-get update && apt-get install -y --no-install-recommends /packages/*.deb pkg-config gcc libc6-dev \
     && pkg-config --modversion libdaq \
+    && test -x /usr/bin/daqtest && test -x /usr/bin/daqtest-static \
+    && for tool in daqtest daqtest-static; do ldd /usr/bin/$tool > /tmp/ldd && ! grep -q 'not found' /tmp/ldd || exit 1; done \
     && printf '#include <daq.h>\nint main(void) { return daq_version_number() == 0; }\n' > /tmp/smoke.c \
     && gcc /tmp/smoke.c $(pkg-config --cflags --libs libdaq) -o /tmp/smoke \
     && /tmp/smoke \

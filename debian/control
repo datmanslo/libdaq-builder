@@ -21,6 +21,6 @@ Description: Snort data acquisition modules
 Package: libdaq3-dev
 Section: libdevel
 Architecture: any
-Depends: libdaq3 (= ${binary:Version}), libdaq3-modules (= ${binary:Version}), ${misc:Depends}, libpcap-dev, libmnl-dev
+Depends: libdaq3 (= ${binary:Version}), libdaq3-modules (= ${binary:Version}), ${shlibs:Depends}, ${misc:Depends}, libpcap-dev, libmnl-dev
 Description: Snort data acquisition development files
- Headers, static libraries and pkg-config metadata.
+ Headers, static libraries, pkg-config metadata and DAQ test utilities.
