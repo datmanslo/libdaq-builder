@@ -1,6 +1,7 @@
 name: Build LibDAQ
 on:
   push:
+    paths-ignore: ['**/*.md', '.github/workflows/cleanup.yml']
   pull_request:
   workflow_dispatch:
     inputs:
@@ -13,7 +14,7 @@ on:
         type: boolean
         default: false
   schedule:
-    - cron: '17 5 * * 1'
+    - cron: '17 */6 * * *'
 permissions:
   contents: read
 concurrency:
@@ -24,18 +25,74 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       sha: ${{ steps.upstream.outputs.sha }}
+      base: ${{ steps.inputs.outputs.base }}
+      changed: ${{ steps.inputs.outputs.changed }}
+      build: ${{ steps.inputs.outputs.build }}
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - name: Resolve upstream revision
         id: upstream
         env:
           UPSTREAM_REF: ${{ inputs.upstream_ref || 'master' }}
         run: |
           set -eu
-          git init upstream
-          git -C upstream fetch --depth=1 https://github.com/snort3/libdaq.git "$UPSTREAM_REF"
-          echo "sha=$(git -C upstream rev-parse FETCH_HEAD)" >> "$GITHUB_OUTPUT"
+          git init "$RUNNER_TEMP/upstream"
+          git -C "$RUNNER_TEMP/upstream" fetch --depth=1 https://github.com/snort3/libdaq.git "$UPSTREAM_REF"
+          echo "sha=$(git -C "$RUNNER_TEMP/upstream" rev-parse FETCH_HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Compare build inputs with the published packages
+        id: inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM: ${{ steps.upstream.outputs.sha }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          base=$(docker buildx imagetools inspect ubuntu:26.04 --format '{{json .Manifest}}' | jq -er .digest)
+          [[ "$base" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          changed=true
+          if [[ "$GITHUB_REF" == refs/heads/master && "$GITHUB_EVENT_NAME" != pull_request ]]; then
+            latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+            [[ "$latest" =~ ^v[0-9.]+-[0-9]+$ ]]
+            prior="$RUNNER_TEMP/prior"
+            gh release download "$latest" --dir "$prior"
+            (cd "$prior" && sha256sum --strict -c SHA256SUMS)
+            grep -Fx "$(cd "$prior" && sha256sum build-info.txt)" "$prior/SHA256SUMS"
+            for arch in amd64 arm64; do
+              for pkg in libdaq3 libdaq3-modules libdaq3-dev; do
+                file="${pkg}_${latest#v}_${arch}.deb"
+                grep -Fx "$(cd "$prior" && sha256sum "$file")" "$prior/SHA256SUMS"
+              done
+            done
+            builder=$(sed -n 's/^builder=//p' "$prior/build-info.txt")
+            previous_base=$(sed -n 's/^ubuntu_digest=//p' "$prior/build-info.txt")
+            # Last release before digest tracking. Both native logs in run 49411661776 agree.
+            if [[ "$latest" == v3.0.29.0-12 && -z "$previous_base" ]]; then
+              previous_base=sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+            fi
+            [[ "$builder" =~ ^[a-f0-9]{40}$ ]]
+            git cat-file -e "$builder^{commit}"
+            if grep -Fx "upstream=$UPSTREAM" "$prior/build-info.txt" &&
+               [[ "$base" == "$previous_base" ]] &&
+               git diff --quiet "$builder" HEAD -- Dockerfile .dockerignore debian; then
+              changed=false
+              echo "Reusing verified $latest: upstream, Ubuntu and packaging inputs match"
+            fi
+          fi
+          build=$changed
+          # Validate workflow edits and manual requests without duplicating a release.
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] ||
+             { [[ "$GITHUB_EVENT_NAME" == push ]] && ! git diff --quiet "$BEFORE" HEAD -- .github/workflows/build.yml; }; then
+            build=true
+          fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
   build:
     needs: resolve
+    if: needs.resolve.outputs.build == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -46,9 +103,17 @@ jobs:
             arch: arm64
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Use the same Ubuntu manifest on both runners
+        env:
+          BASE: ${{ needs.resolve.outputs.base }}
+        run: |
+          sed -i "s|^FROM ubuntu:26\.04 |FROM ubuntu:26.04@$BASE |" Dockerfile
+          grep -F "FROM ubuntu:26.04@$BASE " Dockerfile
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
         with:
           context: .
           platforms: linux/${{ matrix.arch }}
@@ -57,12 +122,12 @@ jobs:
           outputs: type=local,dest=out
           cache-from: type=gha,scope=libdaq-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=libdaq-${{ matrix.arch }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: libdaq-linux-${{ matrix.arch }}
           path: out/
           if-no-files-found: error
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
         with:
           context: .
           platforms: linux/${{ matrix.arch }}
@@ -73,19 +138,19 @@ jobs:
           outputs: type=local,dest=packages
           cache-from: type=gha,scope=libdaq-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=libdaq-${{ matrix.arch }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: deb-linux-${{ matrix.arch }}
           path: packages/
           if-no-files-found: error
   release:
     needs: [resolve, build]
-    if: github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish))
+    if: needs.resolve.outputs.changed == 'true' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish))
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           pattern: deb-linux-*
           path: release
@@ -95,6 +160,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           UPSTREAM_SHA: ${{ needs.resolve.outputs.sha }}
           BUILDER_SHA: ${{ github.sha }}
+          BASE: ${{ needs.resolve.outputs.base }}
         run: |
           set -euo pipefail
           mkdir assets
@@ -115,6 +181,7 @@ jobs:
             done
           done
           printf 'upstream=%s\nbuilder=%s\ndistro=ubuntu-26.04\nversion=%s\nrun=%s\n' "$UPSTREAM_SHA" "$BUILDER_SHA" "$version" "$GITHUB_RUN_ID" > assets/build-info.txt
+          printf 'ubuntu_digest=%s\n' "$BASE" >> assets/build-info.txt
           (cd assets && sha256sum *.deb build-info.txt > SHA256SUMS && sha256sum -c SHA256SUMS)
           tag="v${version#*:}"
           if gh release view "$tag" --json isDraft --jq '.isDraft' > /tmp/release-state 2>/dev/null; then
@@ -132,3 +199,6 @@ jobs:
           (cd downloaded && sha256sum -c SHA256SUMS)
           cmp assets/SHA256SUMS downloaded/SHA256SUMS
           gh release edit "$tag" --draft=false --prerelease=false --latest
+          gh release download "$tag" --dir published
+          cmp assets/SHA256SUMS published/SHA256SUMS
+          (cd published && sha256sum --strict -c SHA256SUMS)

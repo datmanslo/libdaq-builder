@@ -1,0 +1,91 @@
+name: Retire superseded LibDAQ snapshots
+on:
+  push:
+    branches: [master]
+    paths: ['.github/workflows/cleanup.yml']
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: Remove verified legacy prereleases and preserve their tags
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: libdaq-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  cleanup:
+    if: github.ref == 'refs/heads/master' && github.repository == 'datmanslo/libdaq-builder'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Inventory and dry run
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" | jq '[.[][]]' > releases.json
+          jq -r '.[] | [.tag_name, (.assets | map(.name) | join(" "))] | @tsv' releases.json
+          keep=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
+          [[ "$keep" =~ ^v[0-9.]+-[0-9]+$ ]]
+          echo "$keep" > keep.txt
+          verify() (
+            gh release download "$1" --dir "$2"
+            cd "$2"
+            sha256sum --strict -c SHA256SUMS
+            grep -Fx "$(sha256sum build-info.txt)" SHA256SUMS
+            grep -Fx 'distro=ubuntu-26.04' build-info.txt
+            for arch in amd64 arm64; do
+              for pkg in libdaq3 libdaq3-modules libdaq3-dev; do
+                files=("${pkg}_"*"_$arch.deb")
+                test "${#files[@]}" = 1
+                file=${files[0]}
+                grep -Fx "$(sha256sum "$file")" SHA256SUMS
+                test "$(dpkg-deb -f "$file" Package)" = "$pkg"
+                test "$(dpkg-deb -f "$file" Architecture)" = "$arch"
+                version=$(dpkg-deb -f "$file" Version)
+                if [[ "$2" == replacement ]]; then
+                  test "$version" = "1:${keep#v}"
+                else
+                  test "${version%%+git*}" = "${upstream_version}"
+                  dpkg --compare-versions "$version" lt "1:${keep#v}"
+                fi
+              done
+            done
+          )
+          verify "$keep" replacement
+          upstream_version=${keep#v}
+          upstream_version=${upstream_version%-*}
+          # Only the pre-versioning snapshot from run 47586936071 is in scope.
+          # Regular releases are dependencies of published Snort builds.
+          tag=daq-c8d4083904f7-cdc85b89266d
+          if ! jq -e --arg t "$tag" 'any(.[]; .tag_name == $t)' releases.json >/dev/null; then
+            echo 'No legacy snapshot remains'
+            exit 0
+          fi
+          jq -e --arg t "$tag" '.[] | select(.tag_name == $t) |
+            .prerelease and (.draft | not) and (.immutable | not) and
+            (.assets | length == 8)' releases.json
+          verify "$tag" snapshot
+          cmp <(grep '^upstream=' replacement/build-info.txt) <(grep '^upstream=' snapshot/build-info.txt)
+          grep -E '^upstream=c8d4083904f7[0-9a-f]{28}$' snapshot/build-info.txt
+          echo "Dry run: $keep supersedes $tag on both architectures"
+          echo "$tag" > candidate.txt
+      - name: Delete only the verified prerelease and check the inventory
+        if: inputs.apply || (github.event_name == 'push' && contains(github.event.head_commit.message, '[prune-snapshot]'))
+        run: |
+          set -euo pipefail
+          [[ -s candidate.txt ]] || exit 0
+          tag=$(cat candidate.txt)
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "$(cat keep.txt)"
+          gh api "repos/$GH_REPO/releases/tags/$tag" > current.json
+          jq -e --slurpfile now current.json 'any(.[]; .id == $now[0].id and .updated_at == $now[0].updated_at and [.assets[].id] == [$now[0].assets[].id])' releases.json
+          gh release delete "$tag" --yes
+          gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" | jq -r '.[][] | .tag_name' | sort > remaining
+          jq -r --arg t "$tag" '.[] | select(.tag_name != $t) | .tag_name' releases.json | sort > expected
+          diff -u expected remaining
+          gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq .ref
+          cat remaining
